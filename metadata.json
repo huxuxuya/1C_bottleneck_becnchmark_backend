@@ -1,0 +1,6 @@
+{
+  "name": "Облако замеров 1С",
+  "description": "HTTP API и веб-портал модерации и каталога результатов бенчмарков 1С (1C Bottleneck Benchmark).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

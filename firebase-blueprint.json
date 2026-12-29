@@ -1,0 +1,187 @@
+{
+  "entities": {
+    "BenchmarkRun": {
+      "title": "BenchmarkRun",
+      "description": "Metadata and indexed performance metrics for a 1C Bottleneck Benchmark run (BenchmarkRun/1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "UUID (ИдентификаторПрогона) used as the unique document ID.",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "author_id": {
+          "type": "string",
+          "description": "Nickname or email of the benchmark submitter.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional stand description or note.",
+          "maxLength": 1000
+        },
+        "status": {
+          "type": "string",
+          "description": "Moderation status of the benchmark run.",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "rejection_reason": {
+          "type": "string",
+          "description": "Optional reason provided by a moderator when rejecting a run.",
+          "maxLength": 500
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC timestamp when the run was received."
+        },
+        "approved_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC timestamp when the run was approved or moderated (nullable)."
+        },
+        "approved_by": {
+          "type": "string",
+          "description": "Moderator Google account email (nullable).",
+          "maxLength": 120
+        },
+        "db_mode": {
+          "type": "string",
+          "description": "1C infobase mode (Файловый | Клиент-серверный).",
+          "maxLength": 64
+        },
+        "dbms": {
+          "type": "string",
+          "description": "Database management system (PostgreSQL, MS SQL, 1CD, etc.).",
+          "maxLength": 64
+        },
+        "platform_version": {
+          "type": "string",
+          "description": "1C:Enterprise platform version (e.g. 8.5.1.1529).",
+          "maxLength": 64
+        },
+        "profile": {
+          "type": "string",
+          "description": "Benchmark profile (Быстрая | Полная | Нагруз.).",
+          "maxLength": 64
+        },
+        "cpu_model": {
+          "type": "string",
+          "description": "Processor model string extracted from ПаспортаСистем.",
+          "maxLength": 200
+        },
+        "physical_cores": {
+          "type": "integer",
+          "description": "Physical CPU core count."
+        },
+        "logical_cores": {
+          "type": "integer",
+          "description": "Logical CPU thread count."
+        },
+        "memory_mb": {
+          "type": "integer",
+          "description": "Total system memory in megabytes."
+        },
+        "overall_index": {
+          "type": "number",
+          "description": "Composite benchmark index."
+        },
+        "tpc1c_score": {
+          "type": "number",
+          "description": "Optional TPC-1C score."
+        },
+        "chunk_count": {
+          "type": "integer",
+          "description": "Number of payload chunks stored in the payload_chunks subcollection."
+        },
+        "payload_bytes": {
+          "type": "integer",
+          "description": "Byte length of the raw unmodified BenchmarkRun/1 JSON payload."
+        },
+        "schema_version": {
+          "type": "string",
+          "description": "Exchange schema identifier (BenchmarkRun/1).",
+          "maxLength": 32
+        },
+        "results_count": {
+          "type": "integer",
+          "description": "Number of entries in payload.Результаты."
+        }
+      },
+      "required": [
+        "id",
+        "author_id",
+        "status",
+        "created_at",
+        "db_mode",
+        "dbms",
+        "platform_version",
+        "profile",
+        "cpu_model",
+        "physical_cores",
+        "logical_cores",
+        "memory_mb",
+        "overall_index",
+        "chunk_count",
+        "payload_bytes",
+        "schema_version",
+        "results_count"
+      ]
+    },
+    "BenchmarkPayloadChunk": {
+      "title": "BenchmarkPayloadChunk",
+      "description": "Chunk of the raw unmodified BenchmarkRun/1 JSON payload.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer",
+          "description": "Zero-based chunk index."
+        },
+        "total_chunks": {
+          "type": "integer",
+          "description": "Total number of chunks for this run."
+        },
+        "data": {
+          "type": "string",
+          "description": "UTF-8 string slice of the raw payload JSON.",
+          "maxLength": 750000
+        }
+      },
+      "required": ["index", "total_chunks", "data"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Allowlisted moderator document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["email", "role"]
+    }
+  },
+  "firestore": {
+    "/benchmark_runs/{runId}": {
+      "schema": { "$ref": "#/entities/BenchmarkRun" },
+      "description": "Lightweight benchmark run metadata cards for fast listing and moderation."
+    },
+    "/benchmark_runs/{runId}/payload_chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/BenchmarkPayloadChunk" },
+      "description": "Chunked unmodified BenchmarkRun/1 JSON payload documents."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Moderator allowlist keyed by Firebase Auth UID."
+    }
+  }
+}

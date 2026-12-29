@@ -1,0 +1,214 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidChunkId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 4 && id.matches('^[0-9]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'fedorkept@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is number);
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is timestamp);
+    }
+
+    function isValidBenchmarkRun(data) {
+      return data.keys().hasAll([
+        'id',
+        'author_id',
+        'status',
+        'created_at',
+        'db_mode',
+        'dbms',
+        'platform_version',
+        'profile',
+        'cpu_model',
+        'physical_cores',
+        'logical_cores',
+        'memory_mb',
+        'overall_index',
+        'chunk_count',
+        'payload_bytes',
+        'schema_version',
+        'results_count'
+      ]) &&
+      data.keys().hasOnly([
+        'id',
+        'author_id',
+        'note',
+        'status',
+        'rejection_reason',
+        'created_at',
+        'approved_at',
+        'approved_by',
+        'db_mode',
+        'dbms',
+        'platform_version',
+        'profile',
+        'cpu_model',
+        'physical_cores',
+        'logical_cores',
+        'memory_mb',
+        'overall_index',
+        'tpc1c_score',
+        'chunk_count',
+        'payload_bytes',
+        'schema_version',
+        'results_count'
+      ]) &&
+      isValidId(data.id) &&
+      data.author_id is string && data.author_id.size() >= 2 && data.author_id.size() <= 100 &&
+      isOptionalString(data, 'note', 1000) &&
+      data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+      isOptionalString(data, 'rejection_reason', 500) &&
+      data.created_at is timestamp &&
+      isOptionalTimestamp(data, 'approved_at') &&
+      isOptionalString(data, 'approved_by', 120) &&
+      data.db_mode is string && data.db_mode.size() >= 1 && data.db_mode.size() <= 64 &&
+      data.dbms is string && data.dbms.size() >= 1 && data.dbms.size() <= 64 &&
+      data.platform_version is string && data.platform_version.size() <= 64 &&
+      data.profile is string && data.profile.size() >= 1 && data.profile.size() <= 64 &&
+      data.cpu_model is string && data.cpu_model.size() <= 200 &&
+      data.physical_cores is int && data.physical_cores >= 0 && data.physical_cores <= 1024 &&
+      data.logical_cores is int && data.logical_cores >= 0 && data.logical_cores <= 2048 &&
+      data.memory_mb is int && data.memory_mb >= 0 && data.memory_mb <= 67108864 &&
+      data.overall_index is number && data.overall_index >= 0 &&
+      isOptionalNumber(data, 'tpc1c_score') &&
+      data.chunk_count is int && data.chunk_count >= 1 && data.chunk_count <= 4 &&
+      data.payload_bytes is int && data.payload_bytes >= 2 && data.payload_bytes <= 2097152 &&
+      data.schema_version is string && data.schema_version == 'BenchmarkRun/1' &&
+      data.results_count is int && data.results_count >= 1 && data.results_count <= 10000;
+    }
+
+    function isValidPayloadChunk(data) {
+      return data.keys().hasAll(['index', 'total_chunks', 'data']) &&
+        data.keys().hasOnly(['index', 'total_chunks', 'data']) &&
+        data.index is int && data.index >= 0 && data.index <= 3 &&
+        data.total_chunks is int && data.total_chunks >= 1 && data.total_chunks <= 4 &&
+        data.index < data.total_chunks &&
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role']) &&
+        data.keys().hasOnly(['email', 'role']) &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+        data.role is string && data.role == 'admin';
+    }
+
+    match /benchmark_runs/{runId} {
+      allow get: if isValidId(runId) && (existing().status == 'approved' || isAdmin());
+      allow list: if resource.data.status == 'approved' || isAdmin();
+
+      allow create: if isValidId(runId) &&
+        isValidBenchmarkRun(incoming()) &&
+        incoming().id == runId &&
+        incoming().created_at == request.time &&
+        (
+          (
+            incoming().status == 'pending' &&
+            (!('approved_at' in incoming()) || incoming().approved_at == null) &&
+            (!('approved_by' in incoming()) || incoming().approved_by == null) &&
+            (!('rejection_reason' in incoming()) || incoming().rejection_reason == null)
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isValidId(runId) &&
+        isValidBenchmarkRun(incoming()) &&
+        isAdmin() &&
+        incoming().id == existing().id &&
+        incoming().author_id == existing().author_id &&
+        incoming().created_at == existing().created_at &&
+        incoming().chunk_count == existing().chunk_count &&
+        incoming().payload_bytes == existing().payload_bytes &&
+        incoming().schema_version == existing().schema_version &&
+        incoming().results_count == existing().results_count &&
+        (
+          // Action: Approve run
+          (
+            incoming().status == 'approved' &&
+            incoming().approved_at == request.time &&
+            incoming().approved_by == request.auth.token.email &&
+            (!('rejection_reason' in incoming()) || incoming().rejection_reason == null) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approved_at', 'approved_by', 'rejection_reason'])
+          ) ||
+          // Action: Reject run
+          (
+            incoming().status == 'rejected' &&
+            incoming().approved_at == request.time &&
+            incoming().approved_by == request.auth.token.email &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approved_at', 'approved_by', 'rejection_reason'])
+          )
+        );
+
+      allow delete: if isValidId(runId) && isAdmin();
+
+      match /payload_chunks/{chunkId} {
+        allow get: if isValidId(runId) &&
+          isValidChunkId(chunkId) &&
+          exists(/databases/$(database)/documents/benchmark_runs/$(runId)) &&
+          (get(/databases/$(database)/documents/benchmark_runs/$(runId)).data.status == 'approved' || isAdmin());
+
+        allow list: if isValidId(runId) &&
+          exists(/databases/$(database)/documents/benchmark_runs/$(runId)) &&
+          (get(/databases/$(database)/documents/benchmark_runs/$(runId)).data.status == 'approved' || isAdmin());
+
+        allow create: if isValidId(runId) &&
+          isValidChunkId(chunkId) &&
+          isValidPayloadChunk(incoming()) &&
+          existsAfter(/databases/$(database)/documents/benchmark_runs/$(runId)) &&
+          (
+            getAfter(/databases/$(database)/documents/benchmark_runs/$(runId)).data.status == 'pending' ||
+            isAdmin()
+          );
+
+        allow update, delete: if isValidId(runId) && isValidChunkId(chunkId) && isAdmin();
+      }
+    }
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isAdmin() || (isVerifiedUser() && request.auth.uid == uid));
+      allow list: if false;
+      allow create, update: if isValidId(uid) && isAdmin() && isValidAdminUser(incoming());
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+  }
+}
