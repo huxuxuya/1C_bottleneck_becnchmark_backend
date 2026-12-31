@@ -5,14 +5,16 @@ import {
   RUN_ID_REGEX,
   validateAndExtractRun,
 } from '../src/shared/benchmarkParser';
-import { REFERENCE_SEED_MAP, REFERENCE_SEED_RUNS } from '../src/shared/seedRuns';
-import type { BenchmarkRunCard, RunStatus, SortDirection, SortField } from '../src/shared/types';
+import type { RunStatus, SortDirection, SortField } from '../src/shared/types';
 import { extractBearerToken, verifyFirebaseIdToken, type VerifiedFirebaseUser } from './auth';
 import {
   createRunInFirestore,
+  deleteRunFromFirestore,
   FirestoreConflictError,
+  FirestoreLegacyFormatError,
   FirestoreNotFoundError,
   FirestorePermissionError,
+  getRunAnalysisFromFirestore,
   getRunWithPayloadFromFirestore,
   listRunsFromFirestore,
   moderateRunInFirestore,
@@ -23,8 +25,8 @@ export const apiRouter = express.Router();
 
 apiRouter.use(apiCorsMiddleware);
 
-// Enforce 2 MB body limit strictly on /api/*
-apiRouter.use(express.json({ limit: '2mb' }));
+// Enforce 10 MB body limit on /api/* (compressed via gzip+base64 in Firestore)
+apiRouter.use(express.json({ limit: '10mb' }));
 
 // Rate limit POST /api/runs: 30 submissions per 15 minutes per IP
 const submitRateLimiter = createRateLimiter({
@@ -103,16 +105,12 @@ apiRouter.post('/runs', submitRateLimiter, optionalApiKeyMiddleware, async (req:
     return;
   }
 
-  if (REFERENCE_SEED_MAP.has(validation.id)) {
-    res.status(409).json({
-      error: `Прогон с идентификатором ${validation.id} уже существует.`,
-      id: validation.id,
-    });
-    return;
-  }
-
   try {
-    const created = await createRunInFirestore(validation.card, validation.rawPayloadJson);
+    const created = await createRunInFirestore(
+      validation.card,
+      validation.rawPayloadJson,
+      validation.analysis
+    );
     res.status(201).json({
       id: created.id,
       status: created.status,
@@ -170,18 +168,7 @@ apiRouter.get('/runs', async (req: Request, res: Response) => {
       idToken: user?.isAdmin ? user.idToken : undefined,
     });
 
-    // Merge built-in reference approved runs when viewing approved or all (never duplicating real Firestore IDs)
-    const mergedMap = new Map<string, BenchmarkRunCard>();
-    if (effectiveStatus === 'approved' || effectiveStatus === 'all') {
-      for (const seed of REFERENCE_SEED_RUNS) {
-        mergedMap.set(seed.card.id, seed.card);
-      }
-    }
-    for (const run of firestoreRuns) {
-      mergedMap.set(run.id, run);
-    }
-
-    const allCards = Array.from(mergedMap.values());
+    const allCards = firestoreRuns;
     const facets = computeFacets(allCards);
 
     const rawSortBy = String(req.query.sort_by ?? 'overall_index');
@@ -230,6 +217,44 @@ apiRouter.get('/runs', async (req: Request, res: Response) => {
 });
 
 /**
+ * GET /api/runs/:id/analysis — Compact precomputed analysis summary (~25–45 KB)
+ * for instant stand comparison and detail inspection without downloading multi-MB raw JSON.
+ */
+apiRouter.get('/runs/:id/analysis', async (req: Request, res: Response) => {
+  const id = String(req.params.id ?? '').trim();
+  if (!RUN_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Некорректный формат идентификатора прогона.' });
+    return;
+  }
+
+  const user = await resolveOptionalUser(req);
+
+  try {
+    const analysis = await getRunAnalysisFromFirestore(id, user?.isAdmin ? user.idToken : undefined);
+    if (analysis.meta.status !== 'approved' && !user?.isAdmin) {
+      res.status(403).json({ error: 'Замер находится на модерации или отклонён.' });
+      return;
+    }
+    res.json(analysis);
+  } catch (err) {
+    if (err instanceof FirestoreNotFoundError) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err instanceof FirestorePermissionError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    if (err instanceof FirestoreLegacyFormatError) {
+      res.status(422).json({ error: err.message });
+      return;
+    }
+    console.error(`GET /api/runs/${id}/analysis error:`, err);
+    res.status(500).json({ error: 'Не удалось получить аналитику замера.' });
+  }
+});
+
+/**
  * GET /api/runs/:id — Download full raw BenchmarkRun/1 JSON payload for 1C import.
  * Pass ?format=envelope to receive { meta, payload, payload_bytes } for the web UI inspector.
  */
@@ -243,24 +268,6 @@ apiRouter.get('/runs/:id', async (req: Request, res: Response) => {
   const user = await resolveOptionalUser(req);
   const wantEnvelope = String(req.query.format ?? '') === 'envelope';
   const wantDownload = String(req.query.download ?? '') === '1';
-
-  const seedEntry = REFERENCE_SEED_MAP.get(id);
-  if (seedEntry) {
-    const rawJson = JSON.stringify(seedEntry.payload, null, 2);
-    if (wantEnvelope) {
-      res.json({
-        meta: seedEntry.card,
-        payload: seedEntry.payload,
-        payload_bytes: Buffer.byteLength(rawJson, 'utf8'),
-      });
-      return;
-    }
-    if (wantDownload) {
-      res.setHeader('Content-Disposition', `attachment; filename="benchmark-${id}.json"`);
-    }
-    res.type('application/json; charset=utf-8').send(rawJson);
-    return;
-  }
 
   try {
     const { card, rawPayloadJson } = await getRunWithPayloadFromFirestore(
@@ -295,6 +302,10 @@ apiRouter.get('/runs/:id', async (req: Request, res: Response) => {
       res.status(403).json({ error: err.message });
       return;
     }
+    if (err instanceof FirestoreLegacyFormatError) {
+      res.status(422).json({ error: err.message });
+      return;
+    }
     console.error(`GET /api/runs/${id} error:`, err);
     res.status(500).json({ error: 'Не удалось получить JSON замера.' });
   }
@@ -310,11 +321,6 @@ apiRouter.post('/runs/:id/approve', async (req: Request, res: Response) => {
   const id = String(req.params.id ?? '').trim();
   if (!RUN_ID_REGEX.test(id)) {
     res.status(400).json({ error: 'Некорректный идентификатор прогона.' });
-    return;
-  }
-
-  if (REFERENCE_SEED_MAP.has(id)) {
-    res.status(400).json({ error: 'Эталонный демонстрационный замер уже одобрен.' });
     return;
   }
 
@@ -359,11 +365,6 @@ apiRouter.post('/runs/:id/reject', async (req: Request, res: Response) => {
     return;
   }
 
-  if (REFERENCE_SEED_MAP.has(id)) {
-    res.status(400).json({ error: 'Эталонный демонстрационный замер нельзя отклонить.' });
-    return;
-  }
-
   const rawReason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   const rejectionReason = rawReason.length > 0 ? rawReason.slice(0, 500) : null;
 
@@ -396,12 +397,47 @@ apiRouter.post('/runs/:id/reject', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * DELETE /api/runs/:id — Admin-only permanent cascading deletion of a benchmark run
+ * along with its payload_chunks and analysis/v1 subdocuments.
+ */
+apiRouter.delete('/runs/:id', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
+  if (!admin) return;
+
+  const id = String(req.params.id ?? '').trim();
+  if (!RUN_ID_REGEX.test(id)) {
+    res.status(400).json({ error: 'Некорректный идентификатор прогона.' });
+    return;
+  }
+
+  try {
+    const deleted = await deleteRunFromFirestore(id, admin.idToken);
+    res.json({
+      deleted: true,
+      id: deleted.id,
+      deleted_chunks: deleted.deletedChunks,
+    });
+  } catch (err) {
+    if (err instanceof FirestoreNotFoundError) {
+      res.status(404).json({ error: err.message });
+      return;
+    }
+    if (err instanceof FirestorePermissionError) {
+      res.status(403).json({ error: err.message });
+      return;
+    }
+    console.error(`DELETE /api/runs/${id} error:`, err);
+    res.status(500).json({ error: 'Не удалось удалить замер.' });
+  }
+});
+
 // JSON body size / syntax error handler scoped to /api
 apiRouter.use((err: unknown, _req: Request, res: Response, next: express.NextFunction) => {
   if (err && typeof err === 'object' && 'type' in err) {
     const bodyErr = err as { type?: string; status?: number };
     if (bodyErr.type === 'entity.too.large') {
-      res.status(413).json({ error: 'Размер тела запроса превышает лимит 2 МБ.' });
+      res.status(413).json({ error: 'Размер тела запроса превышает лимит 10 МБ.' });
       return;
     }
     if (bodyErr.type === 'entity.parse.failed') {

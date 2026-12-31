@@ -105,10 +105,23 @@ function isAllowedAdminOrigin(origin: string | undefined, hostHeader: string | u
         // Ignore invalid APP_URL
       }
     }
+    const configuredOrigins = (process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+    for (const allowed of configuredOrigins) {
+      try {
+        if (new URL(allowed).origin === parsed.origin) return true;
+      } catch {
+        // Ignore malformed entry
+      }
+    }
+    if (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+      return true;
+    }
     if (
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1' ||
-      parsed.hostname.endsWith('.run.app')
+      parsed.protocol === 'https:' &&
+      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.github.io'))
     ) {
       return true;
     }
@@ -125,7 +138,10 @@ function isAllowedAdminOrigin(origin: string | undefined, hostHeader: string | u
  */
 export function apiCorsMiddleware(req: Request, res: Response, next: NextFunction) {
   const origin = req.headers.origin;
+  const requestedMethod = String(req.headers['access-control-request-method'] ?? '').toUpperCase();
   const isModerationOrAuth =
+    req.method === 'DELETE' ||
+    (req.method === 'OPTIONS' && requestedMethod === 'DELETE') ||
     req.path.endsWith('/approve') ||
     req.path.endsWith('/reject') ||
     req.path.startsWith('/auth/');
@@ -140,7 +156,7 @@ export function apiCorsMiddleware(req: Request, res: Response, next: NextFunctio
     res.setHeader('Access-Control-Allow-Origin', '*');
   }
 
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key');
   res.setHeader('Access-Control-Max-Age', '86400');
 

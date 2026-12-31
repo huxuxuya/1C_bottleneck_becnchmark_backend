@@ -21,13 +21,23 @@ export interface BenchmarkSystemPassport {
 
 export interface BenchmarkResultItem {
   Код?: string;
+  КодПробы?: string;
   Имя?: string;
   Тест?: string;
+  НаименованиеПробы?: string;
   Категория?: string;
   Значение?: number;
+  ЗначениеМетрики?: number;
+  ЦелевоеЗначение?: number;
   Индекс?: number;
+  Баллы?: number;
   ДлительностьМс?: number;
   Единица?: string;
+  ЕдиницаИзмерения?: string;
+  Статус?: string;
+  Детали?: string;
+  ДатаПрогона?: string;
+  КонтрольнаяСумма?: number;
   [key: string]: unknown;
 }
 
@@ -45,8 +55,8 @@ export interface BenchmarkPayloadV1 {
   TPC1C?: number | null;
   Результаты: BenchmarkResultItem[];
   ПаспортаСистем?: {
-    Сервер?: BenchmarkSystemPassport;
-    Клиент?: BenchmarkSystemPassport;
+    Сервер?: BenchmarkSystemPassport | string;
+    Клиент?: BenchmarkSystemPassport | string;
     [key: string]: unknown;
   };
   ДиагностикаГостя?: Record<string, unknown>;
@@ -99,6 +109,15 @@ export interface BenchmarkRunCard {
   payload_bytes?: number;
   schema_version?: string;
   results_count?: number;
+  run_status?: string | null;
+  measured_count?: number | null;
+  bottleneck_count?: number | null;
+  has_guest?: boolean | null;
+  guest_deviations?: number | null;
+  virtualization?: string | null;
+  board_model?: string | null;
+  cpu_mhz?: number | null;
+  payload_encoding?: 'gzip+base64' | null;
   is_reference?: boolean;
 }
 

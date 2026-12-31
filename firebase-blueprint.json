@@ -60,7 +60,7 @@
         },
         "platform_version": {
           "type": "string",
-          "description": "1C:Enterprise platform version (e.g. 8.5.1.1529).",
+          "description": "1C:Enterprise platform version (e.g. 8.5.1.1621).",
           "maxLength": 64
         },
         "profile": {
@@ -95,11 +95,11 @@
         },
         "chunk_count": {
           "type": "integer",
-          "description": "Number of payload chunks stored in the payload_chunks subcollection."
+          "description": "Number of payload chunks stored in the payload_chunks subcollection (1..8)."
         },
         "payload_bytes": {
           "type": "integer",
-          "description": "Byte length of the raw unmodified BenchmarkRun/1 JSON payload."
+          "description": "Byte length of the raw unmodified BenchmarkRun/1 JSON payload (up to 10 MB)."
         },
         "schema_version": {
           "type": "string",
@@ -109,6 +109,46 @@
         "results_count": {
           "type": "integer",
           "description": "Number of entries in payload.Результаты."
+        },
+        "run_status": {
+          "type": "string",
+          "description": "Optional run completion status (СтатусПрогона).",
+          "maxLength": 64
+        },
+        "measured_count": {
+          "type": "integer",
+          "description": "Optional count of available/measured probes."
+        },
+        "bottleneck_count": {
+          "type": "integer",
+          "description": "Optional count of detected bottleneck probes."
+        },
+        "has_guest": {
+          "type": "boolean",
+          "description": "Optional flag indicating presence of ДиагностикаГостя (guest/1)."
+        },
+        "guest_deviations": {
+          "type": "integer",
+          "description": "Optional count of guest/1 findings with СостояниеДанных == Отклонение."
+        },
+        "virtualization": {
+          "type": "string",
+          "description": "Optional virtualization type from system passport (e.g. Физ. хост).",
+          "maxLength": 64
+        },
+        "board_model": {
+          "type": "string",
+          "description": "Optional hardware board/machine model from system passport.",
+          "maxLength": 128
+        },
+        "cpu_mhz": {
+          "type": "integer",
+          "description": "Optional maximum CPU clock in MHz from system passport."
+        },
+        "payload_encoding": {
+          "type": "string",
+          "description": "Encoding of stored payload_chunks ('gzip+base64').",
+          "enum": ["gzip+base64"]
         }
       },
       "required": [
@@ -128,12 +168,13 @@
         "chunk_count",
         "payload_bytes",
         "schema_version",
-        "results_count"
+        "results_count",
+        "payload_encoding"
       ]
     },
     "BenchmarkPayloadChunk": {
       "title": "BenchmarkPayloadChunk",
-      "description": "Chunk of the raw unmodified BenchmarkRun/1 JSON payload.",
+      "description": "Chunk of the gzip+base64 compressed BenchmarkRun/1 JSON payload.",
       "type": "object",
       "properties": {
         "index": {
@@ -146,11 +187,34 @@
         },
         "data": {
           "type": "string",
-          "description": "UTF-8 string slice of the raw payload JSON.",
+          "description": "Base64 slice of the gzip-compressed BenchmarkRun/1 JSON payload.",
           "maxLength": 750000
+        },
+        "encoding": {
+          "type": "string",
+          "description": "Chunk encoding ('gzip+base64').",
+          "enum": ["gzip+base64"]
         }
       },
-      "required": ["index", "total_chunks", "data"]
+      "required": ["index", "total_chunks", "data", "encoding"]
+    },
+    "BenchmarkRunAnalysis": {
+      "title": "BenchmarkRunAnalysis",
+      "description": "Precomputed compact analysis summary for fast stand comparison and detail inspection.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Analysis summary schema version (analysis/1).",
+          "maxLength": 32
+        },
+        "summary_json": {
+          "type": "string",
+          "description": "Compact JSON string containing normalized probes, parsed passports, and filtered guest/1 summary.",
+          "maxLength": 450000
+        }
+      },
+      "required": ["version", "summary_json"]
     },
     "AdminUser": {
       "title": "AdminUser",
@@ -177,7 +241,11 @@
     },
     "/benchmark_runs/{runId}/payload_chunks/{chunkId}": {
       "schema": { "$ref": "#/entities/BenchmarkPayloadChunk" },
-      "description": "Chunked unmodified BenchmarkRun/1 JSON payload documents."
+      "description": "Chunked unmodified BenchmarkRun/1 JSON payload documents (plain or gzip+base64)."
+    },
+    "/benchmark_runs/{runId}/analysis/{docId}": {
+      "schema": { "$ref": "#/entities/BenchmarkRunAnalysis" },
+      "description": "Precomputed compact analysis summaries (docId = 'v1') for fast comparison and inspection."
     },
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

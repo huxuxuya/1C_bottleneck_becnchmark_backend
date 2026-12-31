@@ -38,3 +38,13 @@ test('firestore.rules never calls incoming() inside allow delete blocks', () => 
     assert.equal(line.includes('incoming('), false, `Found incoming() in delete rule: ${line}`);
   }
 });
+
+test('firestore.rules enforces 10 MB limit, gzip+base64 encoding, Master Gate on /analysis, and admin-only delete', () => {
+  assert.match(rulesText, /payload_bytes <= 10485760/);
+  assert.match(rulesText, /match \/analysis\/\{docId\}/);
+  assert.match(rulesText, /id == 'v1'/);
+  assert.match(rulesText, /isValidAnalysisDocId\(docId\)/);
+  assert.match(rulesText, /data\.payload_encoding == 'gzip\+base64'/);
+  assert.match(rulesText, /data\.encoding == 'gzip\+base64'/);
+  assert.match(rulesText, /allow delete: if isValidId\(runId\) && isAdmin\(\);/);
+});

@@ -1,8 +1,9 @@
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useState } from 'react';
-import { approveRun, fetchAuthMe, fetchRuns, rejectRun } from './api/client';
+import { approveRun, deleteRun, fetchAuthMe, fetchRuns, rejectRun } from './api/client';
 import { ApiDocsView } from './components/ApiDocsView';
 import { CatalogView } from './components/CatalogView';
+import { CompareView } from './components/CompareView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type ActiveTab } from './components/Header';
 import { ModerationView } from './components/ModerationView';
@@ -10,8 +11,31 @@ import { RunDetailModal } from './components/RunDetailModal';
 import { auth, logOut, signInWithGoogle } from './firebase';
 import type { BenchmarkRunCard } from './shared/types';
 
+function readCompareIdsFromUrl(): string[] {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('compare');
+    if (!raw) return [];
+    const unique: string[] = [];
+    for (const part of raw.split(',')) {
+      const id = part.trim();
+      if (id && !unique.includes(id) && unique.length < 4) {
+        unique.push(id);
+      }
+    }
+    return unique;
+  } catch {
+    return [];
+  }
+}
+
 function AppShell() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('catalog');
+  const [compareIds, setCompareIds] = useState<string[]>(() => readCompareIdsFromUrl());
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
+    readCompareIdsFromUrl().length >= 2 ? 'compare' : 'catalog'
+  );
+  const [catalogRuns, setCatalogRuns] = useState<BenchmarkRunCard[]>([]);
+
   const [user, setUser] = useState<User | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -21,6 +45,60 @@ function AppShell() {
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [selectedRun, setSelectedRun] = useState<BenchmarkRunCard | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
+
+  // Sync ?compare=id1,id2 into browser URL without reloading
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (compareIds.length > 0) {
+        url.searchParams.set('compare', compareIds.join(','));
+      } else {
+        url.searchParams.delete('compare');
+      }
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore in restricted environments
+    }
+  }, [compareIds]);
+
+  // Preload approved catalog runs if user lands directly on ?compare=... so quick-add dropdown works
+  useEffect(() => {
+    if (catalogRuns.length > 0 || activeTab !== 'compare') return;
+    fetchRuns({ status: 'approved', limit: 100 })
+      .then((data) => setCatalogRuns(data.items))
+      .catch(() => {
+        // non-critical
+      });
+  }, [activeTab, catalogRuns.length]);
+
+  const handleToggleCompare = useCallback((id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id)) {
+        return prev.filter((item) => item !== id);
+      }
+      if (prev.length >= 4) return prev;
+      return [...prev, id];
+    });
+  }, []);
+
+  const handleAddCompare = useCallback((id: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(id) || prev.length >= 4) return prev;
+      return [...prev, id];
+    });
+  }, []);
+
+  const handleRemoveCompare = useCallback((id: string) => {
+    setCompareIds((prev) => prev.filter((item) => item !== id));
+  }, []);
+
+  const handleClearCompare = useCallback(() => {
+    setCompareIds([]);
+  }, []);
+
+  const handleSelectRuns = useCallback((ids: string[]) => {
+    setCompareIds(ids.slice(0, 4));
+  }, []);
 
   const refreshPendingCount = useCallback(async (token: string) => {
     try {
@@ -107,6 +185,20 @@ function AppShell() {
     handleDataMutated();
   }
 
+  const handleRunsDeleted = useCallback((ids: string[]) => {
+    const idSet = new Set(ids);
+    setCompareIds((prev) => prev.filter((item) => !idSet.has(item)));
+    setCatalogRuns((prev) => prev.filter((item) => !idSet.has(item.id)));
+    setSelectedRun((prev) => (prev && idSet.has(prev.id) ? null : prev));
+  }, []);
+
+  async function handleDeleteFromModal(id: string) {
+    if (!idToken) return;
+    await deleteRun(id, idToken);
+    handleRunsDeleted([id]);
+    handleDataMutated();
+  }
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
       <Header
@@ -116,6 +208,7 @@ function AppShell() {
         isAdmin={isAdmin}
         authLoading={authLoading}
         pendingCount={pendingCount}
+        compareCount={compareIds.length}
         onSignIn={() => void handleSignIn()}
         onSignOut={() => void handleSignOut()}
       />
@@ -138,7 +231,29 @@ function AppShell() {
         )}
 
         {activeTab === 'catalog' && (
-          <CatalogView onInspectRun={setSelectedRun} refreshTrigger={refreshTrigger} />
+          <CatalogView
+            onInspectRun={setSelectedRun}
+            refreshTrigger={refreshTrigger}
+            compareIds={compareIds}
+            onToggleCompare={handleToggleCompare}
+            onClearCompare={handleClearCompare}
+            onOpenCompare={() => setActiveTab('compare')}
+            onRunsLoaded={setCatalogRuns}
+          />
+        )}
+
+        {activeTab === 'compare' && (
+          <CompareView
+            selectedIds={compareIds}
+            allRuns={catalogRuns}
+            idToken={idToken}
+            onAddRun={handleAddCompare}
+            onRemoveRun={handleRemoveCompare}
+            onClearAll={handleClearCompare}
+            onSelectRuns={handleSelectRuns}
+            onInspectRun={setSelectedRun}
+            onGoToCatalog={() => setActiveTab('catalog')}
+          />
         )}
 
         {activeTab === 'api' && <ApiDocsView onRunSubmitted={handleDataMutated} />}
@@ -148,6 +263,7 @@ function AppShell() {
             idToken={idToken}
             onInspectRun={setSelectedRun}
             onModerationChanged={handleDataMutated}
+            onRunsDeleted={handleRunsDeleted}
             refreshTrigger={refreshTrigger}
           />
         )}
@@ -164,9 +280,13 @@ function AppShell() {
         run={selectedRun}
         idToken={idToken}
         canModerate={isAdmin}
+        isCompared={selectedRun ? compareIds.includes(selectedRun.id) : false}
+        compareFull={compareIds.length >= 4}
+        onToggleCompare={handleToggleCompare}
         onClose={() => setSelectedRun(null)}
         onApprove={handleApproveFromModal}
         onReject={handleRejectFromModal}
+        onDelete={handleDeleteFromModal}
       />
     </div>
   );

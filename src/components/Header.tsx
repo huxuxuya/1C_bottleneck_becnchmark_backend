@@ -1,6 +1,6 @@
-import { LogOut, ShieldCheck } from 'lucide-react';
+import { GitCompareArrows, LogOut, ShieldCheck } from 'lucide-react';
 
-export type ActiveTab = 'catalog' | 'api' | 'moderation';
+export type ActiveTab = 'catalog' | 'compare' | 'api' | 'moderation';
 
 interface HeaderProps {
   activeTab: ActiveTab;
@@ -9,6 +9,7 @@ interface HeaderProps {
   isAdmin: boolean;
   authLoading: boolean;
   pendingCount: number | null;
+  compareCount: number;
   onSignIn: () => void;
   onSignOut: () => void;
 }
@@ -20,6 +21,7 @@ export function Header({
   isAdmin,
   authLoading,
   pendingCount,
+  compareCount,
   onSignIn,
   onSignOut,
 }: HeaderProps) {
@@ -48,6 +50,22 @@ export function Header({
             }`}
           >
             Каталог замеров
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectTab('compare')}
+            aria-current={activeTab === 'compare' ? 'page' : undefined}
+            className={`py-5 text-sm font-medium border-b-2 whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+              activeTab === 'compare'
+                ? 'border-blue-700 text-slate-900'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            <GitCompareArrows className="w-4 h-4 text-blue-700" aria-hidden="true" />
+            <span>
+              Сравнение{compareCount > 0 ? ` (${compareCount})` : ''}
+            </span>
           </button>
 
           <button
@@ -131,6 +149,17 @@ export function Header({
           }`}
         >
           Каталог замеров
+        </button>
+        <button
+          type="button"
+          onClick={() => onSelectTab('compare')}
+          className={`py-2.5 text-sm font-medium border-b-2 whitespace-nowrap shrink-0 ${
+            activeTab === 'compare'
+              ? 'border-blue-700 text-slate-900'
+              : 'border-transparent text-slate-600'
+          }`}
+        >
+          Сравнение{compareCount > 0 ? ` (${compareCount})` : ''}
         </button>
         <button
           type="button"

@@ -1,6 +1,11 @@
 import { Check, Copy, RefreshCw, Send } from 'lucide-react';
 import { useState } from 'react';
-import { ApiError, submitBenchmarkRun } from '../api/client';
+import {
+  ApiError,
+  getApiBaseUrl,
+  isDirectFirestoreMode,
+  submitBenchmarkRun,
+} from '../api/client';
 import type { SubmitRunRequest } from '../shared/types';
 
 interface ApiDocsViewProps {
@@ -15,7 +20,15 @@ function generateRunUuid(): string {
 }
 
 export function ApiDocsView({ onRunSubmitted }: ApiDocsViewProps) {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://your-app.run.app';
+  const configuredApiBase = getApiBaseUrl();
+  const directMode = isDirectFirestoreMode();
+  const origin =
+    configuredApiBase ||
+    (directMode
+      ? 'https://<ваш-cloud-run-backend>.run.app'
+      : typeof window !== 'undefined'
+        ? window.location.origin
+        : 'https://your-app.run.app');
 
   // Interactive test submission form state
   const [runId, setRunId] = useState(() => generateRunUuid());
@@ -204,6 +217,14 @@ export function ApiDocsView({ onRunSubmitted }: ApiDocsViewProps) {
           Открытый JSON API с поддержкой CORS для публикации замеров BenchmarkRun/1 напрямую из
           обработки 1C Bottleneck Benchmark и загрузки одобренных эталонов обратно в базу.
         </p>
+        {directMode && (
+          <p className="mt-2 text-xs text-slate-600 bg-white border border-slate-200 rounded-md px-3.5 py-2.5 max-w-3xl">
+            Веб-интерфейс сейчас работает в статическом режиме GitHub Pages (прямой доступ к
+            Firestore). Для отправки замеров из 1С по HTTP укажите адрес развёрнутого Cloud Run
+            бэкенда (или задайте переменную репозитория{' '}
+            <span className="font-mono text-slate-800">VITE_API_BASE_URL</span> в GitHub Actions).
+          </p>
+        )}
       </div>
 
       {/* Endpoints Overview */}
@@ -230,8 +251,8 @@ export function ApiDocsView({ onRunSubmitted }: ApiDocsViewProps) {
                   Публичный · Rate Limit · опц. X-API-Key
                 </td>
                 <td className="py-3 px-5 text-xs text-slate-700">
-                  Публикация замера из 1С (до 2 МБ). Возвращает 201 Created со статусом pending или
-                  409 Conflict при дубле id.
+                  Публикация замера из 1С (до 10 МБ, автоматическое gzip-сжатие в хранилище).
+                  Возвращает 201 Created со статусом pending или 409 Conflict при дубле id.
                 </td>
               </tr>
               <tr>
@@ -248,13 +269,25 @@ export function ApiDocsView({ onRunSubmitted }: ApiDocsViewProps) {
               </tr>
               <tr>
                 <td className="py-3 px-5 font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
+                  GET /api/runs/{'{id}'}/analysis
+                </td>
+                <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                  Публичный (approved) / Админ (любой)
+                </td>
+                <td className="py-3 px-5 text-xs text-slate-700">
+                  Компактная предрассчитанная выжимка (~30 КБ) для мгновенного сравнения стендов и
+                  разбора проб/guest/1 без скачивания мегабайтного JSON.
+                </td>
+              </tr>
+              <tr>
+                <td className="py-3 px-5 font-mono text-xs font-semibold text-emerald-700 whitespace-nowrap">
                   GET /api/runs/{'{id}'}
                 </td>
                 <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                   Публичный (approved) / Админ (любой)
                 </td>
                 <td className="py-3 px-5 text-xs text-slate-700">
-                  Скачивание полного неизменённого JSON BenchmarkRun/1 для импорта в 1С.
+                  Скачивание полного побайтово неизменённого JSON BenchmarkRun/1 для импорта в 1С.
                 </td>
               </tr>
               <tr>
@@ -277,6 +310,18 @@ export function ApiDocsView({ onRunSubmitted }: ApiDocsViewProps) {
                 </td>
                 <td className="py-3 px-5 text-xs text-slate-700">
                   Отклонение замера с опциональным полем reason в теле запроса.
+                </td>
+              </tr>
+              <tr>
+                <td className="py-3 px-5 font-mono text-xs font-semibold text-red-700 whitespace-nowrap">
+                  DELETE /api/runs/{'{id}'}
+                </td>
+                <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                  Bearer Firebase ID Token (ADMIN_EMAILS)
+                </td>
+                <td className="py-3 px-5 text-xs text-slate-700">
+                  Безвозвратное каскадное удаление замера вместе со всеми сегментами payload_chunks и
+                  документом analysis/v1.
                 </td>
               </tr>
             </tbody>

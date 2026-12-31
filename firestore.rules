@@ -14,6 +14,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 4 && id.matches('^[0-9]+$');
     }
 
+    function isValidAnalysisDocId(id) {
+      return id is string && id == 'v1';
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -45,6 +49,14 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is number);
     }
 
+    function isOptionalIntRange(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] == null || (data[key] is bool);
+    }
+
     function isOptionalTimestamp(data, key) {
       return !(key in data) || data[key] == null || (data[key] is timestamp);
     }
@@ -67,7 +79,8 @@ service cloud.firestore {
         'chunk_count',
         'payload_bytes',
         'schema_version',
-        'results_count'
+        'results_count',
+        'payload_encoding'
       ]) &&
       data.keys().hasOnly([
         'id',
@@ -91,7 +104,16 @@ service cloud.firestore {
         'chunk_count',
         'payload_bytes',
         'schema_version',
-        'results_count'
+        'results_count',
+        'run_status',
+        'measured_count',
+        'bottleneck_count',
+        'has_guest',
+        'guest_deviations',
+        'virtualization',
+        'board_model',
+        'cpu_mhz',
+        'payload_encoding'
       ]) &&
       isValidId(data.id) &&
       data.author_id is string && data.author_id.size() >= 2 && data.author_id.size() <= 100 &&
@@ -111,19 +133,36 @@ service cloud.firestore {
       data.memory_mb is int && data.memory_mb >= 0 && data.memory_mb <= 67108864 &&
       data.overall_index is number && data.overall_index >= 0 &&
       isOptionalNumber(data, 'tpc1c_score') &&
-      data.chunk_count is int && data.chunk_count >= 1 && data.chunk_count <= 4 &&
-      data.payload_bytes is int && data.payload_bytes >= 2 && data.payload_bytes <= 2097152 &&
+      data.chunk_count is int && data.chunk_count >= 1 && data.chunk_count <= 8 &&
+      data.payload_bytes is int && data.payload_bytes >= 2 && data.payload_bytes <= 10485760 &&
       data.schema_version is string && data.schema_version == 'BenchmarkRun/1' &&
-      data.results_count is int && data.results_count >= 1 && data.results_count <= 10000;
+      data.results_count is int && data.results_count >= 1 && data.results_count <= 10000 &&
+      isOptionalString(data, 'run_status', 64) &&
+      isOptionalIntRange(data, 'measured_count', 0, 10000) &&
+      isOptionalIntRange(data, 'bottleneck_count', 0, 10000) &&
+      isOptionalBool(data, 'has_guest') &&
+      isOptionalIntRange(data, 'guest_deviations', 0, 10000) &&
+      isOptionalString(data, 'virtualization', 64) &&
+      isOptionalString(data, 'board_model', 128) &&
+      isOptionalIntRange(data, 'cpu_mhz', 0, 20000) &&
+      data.payload_encoding is string && data.payload_encoding == 'gzip+base64';
     }
 
     function isValidPayloadChunk(data) {
-      return data.keys().hasAll(['index', 'total_chunks', 'data']) &&
-        data.keys().hasOnly(['index', 'total_chunks', 'data']) &&
-        data.index is int && data.index >= 0 && data.index <= 3 &&
-        data.total_chunks is int && data.total_chunks >= 1 && data.total_chunks <= 4 &&
+      return data.keys().hasAll(['index', 'total_chunks', 'data', 'encoding']) &&
+        data.keys().hasOnly(['index', 'total_chunks', 'data', 'encoding']) &&
+        data.index is int && data.index >= 0 && data.index <= 7 &&
+        data.total_chunks is int && data.total_chunks >= 1 && data.total_chunks <= 8 &&
         data.index < data.total_chunks &&
-        data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
+        data.data is string && data.data.size() >= 1 && data.data.size() <= 750000 &&
+        data.encoding is string && data.encoding == 'gzip+base64';
+    }
+
+    function isValidRunAnalysis(data) {
+      return data.keys().hasAll(['version', 'summary_json']) &&
+        data.keys().hasOnly(['version', 'summary_json']) &&
+        data.version is string && data.version == 'analysis/1' &&
+        data.summary_json is string && data.summary_json.size() >= 2 && data.summary_json.size() <= 450000;
     }
 
     function isValidAdminUser(data) {
@@ -201,6 +240,26 @@ service cloud.firestore {
           );
 
         allow update, delete: if isValidId(runId) && isValidChunkId(chunkId) && isAdmin();
+      }
+
+      match /analysis/{docId} {
+        allow get: if isValidId(runId) &&
+          isValidAnalysisDocId(docId) &&
+          exists(/databases/$(database)/documents/benchmark_runs/$(runId)) &&
+          (get(/databases/$(database)/documents/benchmark_runs/$(runId)).data.status == 'approved' || isAdmin());
+
+        allow list: if false;
+
+        allow create: if isValidId(runId) &&
+          isValidAnalysisDocId(docId) &&
+          isValidRunAnalysis(incoming()) &&
+          existsAfter(/databases/$(database)/documents/benchmark_runs/$(runId)) &&
+          (
+            getAfter(/databases/$(database)/documents/benchmark_runs/$(runId)).data.status == 'pending' ||
+            isAdmin()
+          );
+
+        allow update, delete: if isValidId(runId) && isValidAnalysisDocId(docId) && isAdmin();
       }
     }
 

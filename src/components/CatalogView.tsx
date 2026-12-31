@@ -1,4 +1,12 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Download, RotateCcw, Search } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  Download,
+  GitCompareArrows,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { downloadRunJson, fetchRuns } from '../api/client';
 import { formatMemoryGb, formatUtcDate } from '../shared/benchmarkParser';
@@ -12,9 +20,29 @@ import type {
 interface CatalogViewProps {
   onInspectRun: (run: BenchmarkRunCard) => void;
   refreshTrigger: number;
+  compareIds: string[];
+  onToggleCompare: (id: string) => void;
+  onClearCompare: () => void;
+  onOpenCompare: () => void;
+  onRunsLoaded?: (runs: BenchmarkRunCard[]) => void;
 }
 
-export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) {
+function cleanDbms(dbms: string, dbMode: string): string {
+  if (dbms.toLowerCase().includes('не определён') && dbMode.toLowerCase().includes('файл')) {
+    return '1CD (файловая)';
+  }
+  return dbms;
+}
+
+export function CatalogView({
+  onInspectRun,
+  refreshTrigger,
+  compareIds,
+  onToggleCompare,
+  onClearCompare,
+  onOpenCompare,
+  onRunsLoaded,
+}: CatalogViewProps) {
   const [runs, setRuns] = useState<BenchmarkRunCard[]>([]);
   const [total, setTotal] = useState(0);
   const [facets, setFacets] = useState<RunCatalogFacets>({
@@ -60,12 +88,26 @@ export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) 
       setRuns(data.items);
       setTotal(data.total);
       setFacets(data.facets);
+      if (onRunsLoaded && !hasActiveFilters) {
+        onRunsLoaded(data.items);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось загрузить каталог замеров.');
     } finally {
       setLoading(false);
     }
-  }, [dbMode, dbms, profile, authorFilter, minCores, search, sortBy, sortDir]);
+  }, [
+    dbMode,
+    dbms,
+    profile,
+    authorFilter,
+    minCores,
+    search,
+    sortBy,
+    sortDir,
+    hasActiveFilters,
+    onRunsLoaded,
+  ]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -314,7 +356,10 @@ export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) 
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50/80 text-xs font-semibold text-slate-600">
-                <th className="py-3 px-4">Процессор и описание стенда</th>
+                <th className="py-3 pl-4 pr-2 w-10" aria-label="Выбор для сравнения">
+                  <span className="sr-only">Сравнить</span>
+                </th>
+                <th className="py-3 px-3">Процессор и описание стенда</th>
                 <th className="py-3 px-3 whitespace-nowrap">Режим ИБ / СУБД</th>
                 <th className="py-3 px-3 whitespace-nowrap">Платформа / Профиль</th>
                 <th className="py-3 px-3 text-right whitespace-nowrap">
@@ -364,7 +409,10 @@ export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) 
               {loading ? (
                 Array.from({ length: 5 }).map((_, i) => (
                   <tr key={i} className="animate-pulse">
-                    <td className="py-3.5 px-4">
+                    <td className="py-3.5 pl-4 pr-2">
+                      <div className="h-4 w-4 bg-slate-200 rounded" />
+                    </td>
+                    <td className="py-3.5 px-3">
                       <div className="h-4 w-56 bg-slate-200 rounded" />
                       <div className="mt-1.5 h-3 w-72 bg-slate-100 rounded" />
                     </td>
@@ -393,7 +441,7 @@ export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) 
                 ))
               ) : runs.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 px-6 text-center">
+                  <td colSpan={9} className="py-12 px-6 text-center">
                     <p className="text-sm font-medium text-slate-800">
                       По выбранным условиям замеров не найдено.
                     </p>
@@ -412,80 +460,163 @@ export function CatalogView({ onInspectRun, refreshTrigger }: CatalogViewProps) 
                   </td>
                 </tr>
               ) : (
-                runs.map((run) => (
-                  <tr
-                    key={run.id}
-                    onClick={() => onInspectRun(run)}
-                    className="hover:bg-slate-50 cursor-pointer"
-                  >
-                    <td className="py-3 px-4 max-w-sm">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectRun(run);
-                        }}
-                        className="text-left font-semibold text-slate-900 hover:text-blue-700 block truncate max-w-full focus-visible:outline-none focus-visible:underline"
+                runs.map((run) => {
+                  const isSelected = compareIds.includes(run.id);
+                  const checkboxDisabled = !isSelected && compareIds.length >= 4;
+                  return (
+                    <tr
+                      key={run.id}
+                      onClick={() => onInspectRun(run)}
+                      className={`cursor-pointer ${
+                        isSelected ? 'bg-blue-50/50 hover:bg-blue-50/80' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <td
+                        className="py-3 pl-4 pr-2 align-middle"
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        {run.cpu_model}
-                      </button>
-                      {run.note && (
-                        <p className="mt-0.5 text-xs text-slate-500 truncate max-w-sm" title={run.note}>
-                          {run.note}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      <div className="text-slate-900 font-medium">{run.dbms}</div>
-                      <div className="text-xs text-slate-500">{run.db_mode}</div>
-                    </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      <div className="font-mono text-xs text-slate-900">{run.platform_version}</div>
-                      <div className="text-xs text-slate-500">{run.profile}</div>
-                    </td>
-                    <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
-                      <div className="text-slate-900">
-                        {run.physical_cores}c / {run.logical_cores}t
-                      </div>
-                      <div className="text-xs text-slate-500">{formatMemoryGb(run.memory_mb)}</div>
-                    </td>
-                    <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
-                      <span className="text-base font-bold text-slate-900">
-                        {run.overall_index.toLocaleString('ru-RU')}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
-                      <span className="font-semibold text-slate-800">
-                        {run.tpc1c_score !== null ? run.tpc1c_score.toFixed(1) : '—'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 whitespace-nowrap">
-                      <div className="text-xs font-medium text-slate-800 truncate max-w-[160px]">
-                        {run.author_id}
-                      </div>
-                      <div className="text-xs text-slate-500 tabular-nums">
-                        {formatUtcDate(run.created_at)}
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={downloadingId === run.id}
-                        onClick={(e) => void handleDownload(e, run.id)}
-                        aria-label={`Скачать JSON замера ${run.id}`}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-700 rounded-md whitespace-nowrap disabled:opacity-50"
-                      >
-                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>{downloadingId === run.id ? 'Загрузка…' : 'Скачать JSON'}</span>
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          disabled={checkboxDisabled}
+                          onChange={() => onToggleCompare(run.id)}
+                          aria-label={`Выбрать стенд ${run.cpu_model} (${run.id.slice(0, 8)}) для сравнения`}
+                          className="w-4 h-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 disabled:opacity-40 cursor-pointer"
+                        />
+                      </td>
+                      <td className="py-3 px-3 max-w-sm">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectRun(run);
+                          }}
+                          className="text-left font-semibold text-slate-900 hover:text-blue-700 block truncate max-w-full focus-visible:outline-none focus-visible:underline"
+                        >
+                          {run.cpu_model}
+                        </button>
+                        {run.note || run.virtualization || run.board_model ? (
+                          <p
+                            className="mt-0.5 text-xs text-slate-500 truncate max-w-sm"
+                            title={[run.note, run.virtualization, run.board_model]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          >
+                            {[run.note, run.virtualization, run.board_model]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="text-slate-900 font-medium">
+                          {cleanDbms(run.dbms, run.db_mode)}
+                        </div>
+                        <div className="text-xs text-slate-500">{run.db_mode}</div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="font-mono text-xs text-slate-900">
+                          {run.platform_version}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {run.profile}
+                          {run.results_count && run.results_count > 0 ? (
+                            <span className="font-mono text-slate-400">
+                              {' · '}
+                              {run.measured_count !== null && run.measured_count !== undefined
+                                ? `${run.measured_count}/${run.results_count}`
+                                : `${run.results_count} пр.`}
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
+                        <div className="text-slate-900">
+                          {run.physical_cores > 0
+                            ? `${run.physical_cores}c / ${run.logical_cores}t`
+                            : '—'}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {run.memory_mb > 0 ? formatMemoryGb(run.memory_mb) : '—'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
+                        <span className="text-base font-bold text-slate-900">
+                          {run.overall_index.toLocaleString('ru-RU')}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">
+                        <span className="font-semibold text-slate-800">
+                          {run.tpc1c_score !== null ? run.tpc1c_score.toFixed(1) : '—'}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="text-xs font-medium text-slate-800 truncate max-w-[160px]">
+                          {run.author_id}
+                        </div>
+                        <div className="text-xs text-slate-500 tabular-nums">
+                          {formatUtcDate(run.created_at)}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          disabled={downloadingId === run.id}
+                          onClick={(e) => void handleDownload(e, run.id)}
+                          aria-label={`Скачать JSON замера ${run.id}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:border-blue-600 hover:text-blue-700 rounded-md whitespace-nowrap disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{downloadingId === run.id ? 'Загрузка…' : 'Скачать JSON'}</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </section>
+
+      {/* Sticky Comparison Action Bar */}
+      {compareIds.length > 0 && (
+        <div
+          role="region"
+          aria-label="Панель сравнения стендов"
+          className="sticky bottom-4 z-30 bg-slate-900 text-white rounded-lg border border-slate-800 shadow-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2.5 text-sm">
+            <GitCompareArrows className="w-4 h-4 text-blue-400 shrink-0" aria-hidden="true" />
+            <span>
+              Выбрано для сравнения:{' '}
+              <strong className="font-mono tabular-nums">{compareIds.length}</strong> из 4
+              {compareIds.length === 1 && (
+                <span className="text-slate-400 text-xs ml-2 hidden sm:inline">
+                  (выберите ещё минимум 1 стенд)
+                </span>
+              )}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClearCompare}
+              className="px-3 py-1.5 text-xs font-medium text-slate-300 hover:text-white rounded-md"
+            >
+              Сбросить
+            </button>
+            <button
+              type="button"
+              disabled={compareIds.length < 2}
+              onClick={onOpenCompare}
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:text-slate-400 rounded-md whitespace-nowrap"
+            >
+              Сравнить стенды
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

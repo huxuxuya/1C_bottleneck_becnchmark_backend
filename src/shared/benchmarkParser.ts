@@ -1,21 +1,29 @@
+import {
+  buildRunAnalysisSummary,
+  extractGuestDiagnostics,
+  normalizePayloadProbes,
+  parseSystemPassport,
+  resolveFriendlyCpuLabel,
+  type BenchmarkRunAnalysis,
+} from './probeAnalytics';
 import type {
   BenchmarkPayloadV1,
   BenchmarkRunCard,
-  BenchmarkSystemPassport,
   RunCatalogFacets,
   RunQueryFilters,
   SubmitRunRequest,
 } from './types';
 
-export const MAX_PAYLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_PAYLOAD_BYTES = 10 * 1024 * 1024; // 10 MB (stored gzip+base64 in Firestore)
 export const CHUNK_BYTE_LIMIT = 700_000; // Fits safely inside Firestore 1 MiB document limit
-export const MAX_CHUNKS = 4;
+export const MAX_CHUNKS = 8;
 export const RUN_ID_REGEX = /^[a-zA-Z0-9_-]{3,128}$/;
 
 export interface ValidationSuccess {
   ok: true;
   id: string;
   card: Omit<BenchmarkRunCard, 'created_at'>;
+  analysis: BenchmarkRunAnalysis;
   rawPayloadJson: string;
   payloadBytes: number;
 }
@@ -61,29 +69,18 @@ function normalizeProfile(raw: string): string {
   return raw || 'Полная';
 }
 
-function pickPassport(payload: BenchmarkPayloadV1): BenchmarkSystemPassport {
-  const passports = payload.ПаспортаСистем;
-  if (passports && typeof passports === 'object') {
-    if (passports.Сервер && typeof passports.Сервер === 'object') {
-      return passports.Сервер;
-    }
-    if (passports.Клиент && typeof passports.Клиент === 'object') {
-      return passports.Клиент;
-    }
-  }
-  return {};
-}
-
 function extractTpc1cFromResults(payload: BenchmarkPayloadV1): number | null {
   if (typeof payload.TPC1C === 'number' && Number.isFinite(payload.TPC1C)) {
     return Math.round(payload.TPC1C * 100) / 100;
   }
   for (const item of payload.Результаты) {
     if (!item || typeof item !== 'object') continue;
-    const label = String(item.Код ?? item.Имя ?? item.Тест ?? '').toLowerCase();
-    if (label.includes('tpc') || label.includes('тпс')) {
-      const score = asNonNegativeNumber(item.Значение ?? item.Индекс);
-      if (score !== null) return score;
+    const label = String(
+      item.КодПробы ?? item.Код ?? item.НаименованиеПробы ?? item.Имя ?? item.Тест ?? ''
+    ).toLowerCase();
+    if (label.includes('tpc_1c') || label.includes('tpc-1c') || label.includes('тпс')) {
+      const score = asNonNegativeNumber(item.Баллы ?? item.ЗначениеМетрики ?? item.Значение ?? item.Индекс);
+      if (score !== null && score > 0) return score;
     }
   }
   return null;
@@ -96,7 +93,7 @@ function extractOverallIndexFromResults(payload: BenchmarkPayloadV1): number {
   const indices: number[] = [];
   for (const item of payload.Результаты) {
     if (!item || typeof item !== 'object') continue;
-    const val = asNonNegativeNumber(item.Индекс ?? item.Значение);
+    const val = asNonNegativeNumber(item.Индекс ?? item.Баллы);
     if (val !== null && val > 0) indices.push(val);
   }
   if (indices.length === 0) return 0;
@@ -165,88 +162,71 @@ export function validateAndExtractRun(body: unknown): ValidationResult {
   if (payloadBytes > MAX_PAYLOAD_BYTES) {
     return {
       ok: false,
-      errors: [`Размер payload превышает лимит 2 МБ (${payloadBytes} байт).`],
-    };
-  }
-
-  const chunks = chunkPayloadString(rawPayloadJson);
-  if (chunks.length > MAX_CHUNKS) {
-    return {
-      ok: false,
-      errors: ['Размер payload превышает допустимое число сегментов хранения.'],
+      errors: [`Размер payload превышает лимит 10 МБ (${payloadBytes} байт).`],
     };
   }
 
   const summary = req.summary && typeof req.summary === 'object' ? req.summary : {};
-  const primaryPassport = pickPassport(validPayload);
-  const clientPassport =
-    validPayload.ПаспортаСистем?.Клиент && typeof validPayload.ПаспортаСистем.Клиент === 'object'
-      ? validPayload.ПаспортаСистем.Клиент
-      : {};
+  const serverPassport = parseSystemPassport(validPayload.ПаспортаСистем?.Сервер);
+  const clientPassport = parseSystemPassport(validPayload.ПаспортаСистем?.Клиент);
+  const guest = extractGuestDiagnostics(validPayload);
+  const probes = normalizePayloadProbes(validPayload);
 
   const id = validPayload.ИдентификаторПрогона.trim();
   const authorId = (req.author_id as string).trim();
   const noteRaw = typeof req.note === 'string' ? req.note.trim() : '';
 
   const rawDbMode = asTrimmedString(
-    summary.db_mode ?? validPayload.РежимИБ ?? primaryPassport.РежимИБ ?? clientPassport.РежимИБ,
+    summary.db_mode ?? validPayload.РежимИБ ?? guest.passport?.dbMode,
     64
   );
   const dbMode = normalizeDbMode(rawDbMode);
 
+  const rawDbms = asTrimmedString(
+    summary.dbms ?? validPayload.СУБД ?? guest.passport?.dbmsType,
+    64
+  );
   const dbms =
-    asTrimmedString(
-      summary.dbms ?? validPayload.СУБД ?? primaryPassport.СУБД ?? clientPassport.СУБД,
-      64
-    ) || (dbMode === 'Файловый' ? '1CD' : 'PostgreSQL');
+    rawDbms && !rawDbms.toLowerCase().includes('не определён')
+      ? rawDbms
+      : dbMode === 'Файловый'
+        ? '1CD (файловая)'
+        : rawDbms || 'PostgreSQL';
 
   const platformVersion =
     asTrimmedString(
       summary.platform_version ??
         validPayload.ВерсияПлатформы ??
-        primaryPassport.ВерсияПлатформы ??
-        clientPassport.ВерсияПлатформы,
+        guest.passport?.platformVersion ??
+        serverPassport?.platformVersion ??
+        clientPassport?.platformVersion,
       64
     ) || 'Не указана';
 
   const rawProfile = asTrimmedString(summary.profile ?? validPayload.Профиль, 64);
   const profile = normalizeProfile(rawProfile);
 
-  const cpuModel =
-    asTrimmedString(
-      summary.cpu_model ??
-        primaryPassport.Процессор ??
-        primaryPassport.CPU ??
-        clientPassport.Процессор ??
-        clientPassport.CPU,
-      200
-    ) || 'Не указан';
+  const rawCpu = asTrimmedString(
+    summary.cpu_model ?? serverPassport?.processor ?? clientPassport?.processor,
+    200
+  );
+  const cpuModel = resolveFriendlyCpuLabel(rawCpu, serverPassport, clientPassport).slice(0, 200);
 
   const physicalCores = asNonNegativeInt(
-    summary.physical_cores ??
-      primaryPassport.ФизическихЯдер ??
-      primaryPassport.ЯдерФизических ??
-      clientPassport.ФизическихЯдер ??
-      clientPassport.ЯдерФизических,
+    summary.physical_cores ?? serverPassport?.physicalCores ?? clientPassport?.physicalCores,
     1024
   );
 
   const logicalCores = asNonNegativeInt(
     summary.logical_cores ??
-      primaryPassport.ЛогическихЯдер ??
-      primaryPassport.ЯдерЛогических ??
-      clientPassport.ЛогическихЯдер ??
-      clientPassport.ЯдерЛогических ??
+      serverPassport?.logicalCores ??
+      clientPassport?.logicalCores ??
       physicalCores,
     2048
   );
 
   const memoryMb = asNonNegativeInt(
-    summary.memory_mb ??
-      primaryPassport.ОперативнаяПамятьМБ ??
-      primaryPassport.ПамятьМБ ??
-      clientPassport.ОперативнаяПамятьМБ ??
-      clientPassport.ПамятьМБ,
+    summary.memory_mb ?? serverPassport?.memoryMb ?? clientPassport?.memoryMb,
     67_108_864
   );
 
@@ -258,34 +238,63 @@ export function validateAndExtractRun(body: unknown): ValidationResult {
       ? null
       : (asNonNegativeNumber(summary.tpc1c_score) ?? extractTpc1cFromResults(validPayload));
 
+  const runStatus = asTrimmedString(validPayload.СтатусПрогона, 64) || null;
+  const measuredCount = probes.filter((p) => p.isAvailable).length;
+  const bottleneckCount = probes.filter((p) => p.isBottleneck).length;
+  const virtualization =
+    asTrimmedString(serverPassport?.virtualization ?? clientPassport?.virtualization, 64) || null;
+  const boardModel =
+    asTrimmedString(serverPassport?.boardModel ?? clientPassport?.boardModel, 128) || null;
+  const cpuMhzRaw = serverPassport?.cpuMaxMHz ?? clientPassport?.cpuMaxMHz ?? null;
+  const cpuMhz =
+    cpuMhzRaw !== null && cpuMhzRaw > 0 && cpuMhzRaw <= 20000 ? Math.round(cpuMhzRaw) : null;
+
+  const card: Omit<BenchmarkRunCard, 'created_at'> = {
+    id,
+    author_id: authorId,
+    note: noteRaw.length > 0 ? noteRaw : null,
+    status: 'pending',
+    rejection_reason: null,
+    approved_at: null,
+    approved_by: null,
+    db_mode: dbMode,
+    dbms,
+    platform_version: platformVersion,
+    profile,
+    cpu_model: cpuModel,
+    physical_cores: physicalCores,
+    logical_cores: logicalCores,
+    memory_mb: memoryMb,
+    overall_index: overallIndex,
+    tpc1c_score: tpc1cScore,
+    chunk_count: 1,
+    payload_bytes: payloadBytes,
+    schema_version: 'BenchmarkRun/1',
+    results_count: validPayload.Результаты.length,
+    run_status: runStatus,
+    measured_count: measuredCount,
+    bottleneck_count: bottleneckCount,
+    has_guest: guest.present,
+    guest_deviations: guest.deviationCount,
+    virtualization,
+    board_model: boardModel,
+    cpu_mhz: cpuMhz,
+    payload_encoding: 'gzip+base64',
+  };
+
+  const analysis = buildRunAnalysisSummary(
+    { ...card, created_at: new Date().toISOString() },
+    validPayload,
+    payloadBytes
+  );
+
   return {
     ok: true,
     id,
     rawPayloadJson,
     payloadBytes,
-    card: {
-      id,
-      author_id: authorId,
-      note: noteRaw.length > 0 ? noteRaw : null,
-      status: 'pending',
-      rejection_reason: null,
-      approved_at: null,
-      approved_by: null,
-      db_mode: dbMode,
-      dbms,
-      platform_version: platformVersion,
-      profile,
-      cpu_model: cpuModel,
-      physical_cores: physicalCores,
-      logical_cores: logicalCores,
-      memory_mb: memoryMb,
-      overall_index: overallIndex,
-      tpc1c_score: tpc1cScore,
-      chunk_count: chunks.length,
-      payload_bytes: payloadBytes,
-      schema_version: 'BenchmarkRun/1',
-      results_count: validPayload.Результаты.length,
-    },
+    card,
+    analysis,
   };
 }
 
